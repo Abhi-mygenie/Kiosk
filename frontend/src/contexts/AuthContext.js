@@ -42,11 +42,14 @@ export const AuthProvider = ({ children }) => {
         // Restore cached menu data
         if (storedMenuData) {
           const restored = JSON.parse(storedMenuData);
-          setMenuData(restored);
           const hasOldImageLinks = (restored.menuItems || []).some(
             (i) => i.image && i.image.includes('/storage/') && !i.image.includes('/api/img')
           );
           if (hasOldImageLinks && userData.token) {
+            setMenuData({
+              ...restored,
+              menuItems: restored.menuItems.map((i) => (i.image && i.image.includes('/storage/') ? { ...i, image: '' } : i))
+            });
             const bgAxios = axios.create({ headers: { Authorization: `Bearer ${userData.token}` } });
             Promise.all([
               bgAxios.get(`${API_URL}/api/menu/categories`),
@@ -55,7 +58,9 @@ export const AuthProvider = ({ children }) => {
               const refreshed = { ...restored, categories: catRes.data, menuItems: itemsRes.data };
               setMenuData(refreshed);
               localStorage.setItem('kiosk_menu_data', JSON.stringify(refreshed));
-            }).catch(() => {});
+            }).catch(() => setMenuData(restored));
+          } else {
+            setMenuData(restored);
           }
         }
         

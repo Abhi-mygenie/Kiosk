@@ -1,0 +1,42 @@
+{
+  "summary": "I tested the image fix for menu photos flashing in the kiosk app, both backend and frontend. Backend: 20 of 20 pytest tests pass. GET /api/img turns the real production photos into WebP files 800px wide. 6a1b10cc060f3.png went from 3.1MB to 150KB (800x800). 6a1a7f8ae859e.png went from 4.3MB to 133KB (800x1067). Both decode in PIL. A first, uncached request takes about 3.4s; later requests take about 0.2s. When 4 requests for the same uncached image arrive at once, the backend downloads it from the POS only once and all 4 responses are identical. All bad URLs return 400 (other host, http, userinfo trick, port, empty, garbage, javascript:, IPv6 garbage). A missing file returns 307 to the original. Login takes under 5s and the warm-up status ends at {total:3, done:3, running:false}. /api/menu/items returns 53 items: 3 use /api/img links (served as webp) and 50 keep food-default-image.png. Categories, tables, branding and root endpoints still return 200. Frontend at 1920x1080 landscape: all 53 card images are blob: URLs, none are broken, and Cache Storage holds 4 entries. Each category shows the right number of cards (16/13/1/22/1). After 10 category taps (and 12 portrait pill taps): 0 img nodes added or removed and 0 new image requests. After a page reload: 0 image network requests and images still show. Add to cart: the in-cart badge appears, the card image src stays the same, no image remounts, and Place Order becomes enabled; I did not submit an order. Portrait 800x1280: 5 columns, the photo for 'Uttapam' shows, pills work and the heading shows the selected category. Admin: Menu Settings thumbnails are not broken, dragging works (with the pointer on the grip handle), and Back, Skip and Timing settings open and close; images still show afterwards. Logout works. There were no console errors or page errors, and the backend log has no tracebacks from /api/img. One real issue: the refresh of stale menu links at app start lets the full-size original photos download anyway, and some stay in Cache Storage.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/img", "issue": "Failures are not remembered. For a missing or 404 image, every request downloads from the POS again and then redirects. The frontend does not cache redirected responses, so each app start contacts the POS again."},
+      {"endpoint": "HEAD /api/img", "issue": "Returns 405 with JSON (only GET is defined). This matters only if a CDN or health check uses HEAD."},
+      {"endpoint": "warm_images", "issue": "warm_state is a single global for all users. If a second restaurant logs in while a warm-up is running, its warm-up is skipped silently. /api/img/status does not say which restaurant it describes."},
+      {"endpoint": "image_cache dir", "issue": "The cache folder has no size limit and no cleanup. Old images stay on disk forever."},
+      {"endpoint": "public_base()", "issue": "Image link bases trust the client-supplied X-Forwarded-Host / Host header. The effect is limited to that requester, but setting the base from an env variable would be safer."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "App start with a saved menu that still has old /storage/ links (AuthContext stale refresh)", "issue": "The kiosk first renders with the old direct links. imageStore then queues fetches of the full-size original PNGs, and these still run even after the refresh switches the cards to /api/img links. Queued tasks in limited() are never cancelled. Reproduced: after reload there were 3 direct preprod /storage/*.png downloads, then 3 /api/img downloads. Cache Storage ended with 7 entries instead of 4, because the originals finished after pruneImageCache had run. In production (51 images, about 127MB) the first start after deploy will download all the originals once and keep part of them until the next start's prune. Suggested fix: while hasOldImageLinks is true, hold back rendering or loading of images (or rewrite the links on the client to `${API_URL}/api/img?u=` + encodeURIComponent(orig)). Alternatively, skip the fetch and cache.put if the src is no longer wanted.", "affected_selectors": ["[data-testid^=menu-item-] img"]}
+    ],
+    "design_issues": [
+      {"screen": "Admin Menu Settings", "issues": ["Thumbnails use plain <img> with direct links, not the blob cache. Each visit downloads them again (the ingress sends no-store). Not a cause of flashing, but inconsistent."]},
+      {"screen": "Kiosk sidebar", "issues": ["The Logout buttons (landscape and portrait) have no data-testid."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_image_optimisation.py", "/app/test_reports/pytest/pytest_image_opt.xml"],
+  "action_items": [
+    "Stop the full-size original photos from downloading when a saved menu still has old /storage/ links. Either delay image loading until the refreshed menu arrives, or rewrite the links on the client to /api/img. Make sure late fetches are not cache.put after prune.",
+    "Optional: remember /api/img failures for a short time (for example 10 minutes) so missing images do not contact the POS on every request.",
+    "Optional: add data-testid to the Logout buttons; keep warm_state per restaurant or token."
+  ],
+  "critical_code_review_comments": [
+    "imageStore.js: object URLs in the memory Map are never revoked, and pruneImageCache does not clear memory. Small leak if the menu changes often on a long-running kiosk.",
+    "imageStore.js: a fetch() that follows a 307 to the original host only works if that host sends CORS headers. preprod.mygenie.online does. If manage.mygenie.online does not, the catch falls back to the plain URL, which is fine but wastes one request.",
+    "server.py ensure_resized: deduplication works (1 POS download for 4 concurrent requests, confirmed in the log). PIL decompression-bomb limit and 25MB cap are in place. LANCZOS resize runs in asyncio.to_thread, so it does not block the server.",
+    "KioskPage: the 'contents' / 'hidden' wrappers work as intended. Portrait 'All' orders cards by category, landscape keeps the POS order; this was already the case before the change."
+  ],
+  "updated_files": ["/app/backend/tests/test_image_optimisation.py"],
+  "success_rate": {"backend": "100% (20/20)", "frontend": "95% (all requested flows pass; 1 medium integration issue in the stale-link upgrade path)"},
+  "test_credentials": "/app/memory/test_credentials.md is EMPTY (only the header). I used the briefing credentials manager@hyattcandolim.com / Qplazm@10, which work.",
+  "seed_data_creation": "None. No orders were placed. I temporarily moved one regenerable file out of /app/backend/image_cache to test an uncached request; it was regenerated at once.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run pytest with -p no:xdist: REACT_APP_BACKEND_URL=<url> pytest /app/backend/tests/test_image_optimisation.py -p no:xdist. Login body is {email,password}. Branding is at /api/config/branding. Landscape flow: login, skip-settings-btn, table-1, then 'Continue with Table 1'. In landscape there is no 'All' category button (this was already so before the change). Drag in admin needs the pointer on drag-category-<id> (grip) with 5px of movement first. To reproduce the stale-link issue: rewrite the kiosk_menu_data localStorage image links to the decoded originals, then reload."
+}

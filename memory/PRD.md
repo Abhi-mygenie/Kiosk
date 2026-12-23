@@ -106,3 +106,12 @@ Note: The Emergent preview container runs arm64 which cannot execute x86_64 NDK 
 - Refactor `KioskScreen.js` (Native) into smaller components
 - Live Preview panel on Admin Settings page
 - APK generation (signed release build)
+
+---
+## 2026-12-23 — Image optimisation (menu photo flicker fix)
+- Cause: POS photos are 1–4.5MB phone PNGs (127MB for 51 items, no Cache-Control) and cards were remounted on every category tap.
+- Backend: `GET /api/img?u=` resizes allow-listed POS images (manage/preprod.mygenie.online, https only) to 800px WebP, caches in `backend/image_cache/` (gitignored, regenerated after redeploy), background warm-up after login (`GET /api/img/status`). `/api/menu/items` returns the new links. Pillow added to requirements. Optional env `IMAGE_ALLOWED_HOSTS` extends the host allow-list.
+- Frontend: `utils/imageStore.js` (Cache Storage `kiosk-images-v1`, blob URLs, 4 parallel fetches, prune), `components/kiosk/MenuItemImage.js` (placeholder + fade), cards stay mounted (`contents`/`hidden` wrappers in KioskPage), stale saved menu links are refreshed on app start (AuthContext).
+- Tested: testing agent iteration_5 (20/20 backend, frontend flows pass); stale-link issue found and fixed afterwards (self-verified: 0 direct original downloads).
+- Backlog (optional): remember failed image fetches; per-restaurant warm-up state; size cap/cleanup for image_cache; admin thumbnails via blob cache; data-testid on Logout buttons; env-based public base URL.
+- Preview ingress overrides Cache-Control to no-store (platform behaviour); on-device Cache Storage is what makes caching reliable.
