@@ -1,3 +1,5 @@
+> **SESSION HANDOVER (2026-12-23): read `/app/memory/HANDOVER.md` first** — full list of what was fixed/built, git/backup info, limitations and backlog. Investigation reports: `/app/memory/investigations/`.
+
 # Kiosk Self-Ordering App - PRD
 
 ## Original Problem Statement
