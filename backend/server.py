@@ -7,6 +7,7 @@ import os
 import io
 import asyncio
 import hashlib
+import time
 import logging
 from pathlib import Path
 from urllib.parse import quote, urlparse
@@ -214,6 +215,8 @@ IMAGE_ALLOWED_HOSTS = {"manage.mygenie.online", "preprod.mygenie.online"} | {
 Image.MAX_IMAGE_PIXELS = 80_000_000
 _image_sem = asyncio.Semaphore(3)
 _image_locks: dict = {}
+_image_failures: dict = {}
+IMAGE_FAILURE_TTL = 600
 warm_state = {"total": 0, "done": 0, "running": False}
 
 
@@ -266,6 +269,11 @@ async def ensure_resized(url: str) -> Optional[Path]:
     dest = image_cache_path(url)
     if dest.exists():
         return dest
+    failed_at = _image_failures.get(url)
+    if failed_at is not None:
+        if time.monotonic() - failed_at < IMAGE_FAILURE_TTL:
+            return None
+        _image_failures.pop(url, None)
     lock = _image_locks.setdefault(dest.name, asyncio.Lock())
     async with lock:
         if dest.exists():
@@ -285,6 +293,9 @@ async def ensure_resized(url: str) -> Optional[Path]:
             return dest
         except Exception as e:
             logger.warning(f"Image resize failed for {url}: {e}")
+            if len(_image_failures) > 2000:
+                _image_failures.clear()
+            _image_failures[url] = time.monotonic()
             return None
         finally:
             _image_locks.pop(dest.name, None)
