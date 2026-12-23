@@ -41,7 +41,22 @@ export const AuthProvider = ({ children }) => {
         
         // Restore cached menu data
         if (storedMenuData) {
-          setMenuData(JSON.parse(storedMenuData));
+          const restored = JSON.parse(storedMenuData);
+          setMenuData(restored);
+          const hasOldImageLinks = (restored.menuItems || []).some(
+            (i) => i.image && i.image.includes('/storage/') && !i.image.includes('/api/img')
+          );
+          if (hasOldImageLinks && userData.token) {
+            const bgAxios = axios.create({ headers: { Authorization: `Bearer ${userData.token}` } });
+            Promise.all([
+              bgAxios.get(`${API_URL}/api/menu/categories`),
+              bgAxios.get(`${API_URL}/api/menu/items`)
+            ]).then(([catRes, itemsRes]) => {
+              const refreshed = { ...restored, categories: catRes.data, menuItems: itemsRes.data };
+              setMenuData(refreshed);
+              localStorage.setItem('kiosk_menu_data', JSON.stringify(refreshed));
+            }).catch(() => {});
+          }
         }
         
         // Restore cached branding

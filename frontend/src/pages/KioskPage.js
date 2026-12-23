@@ -10,6 +10,7 @@ import touchSound from '@/utils/touchSound';
 import kioskLock from '@/utils/kioskLock';
 import useOrientation from '@/hooks/useOrientation';
 import { createAuthAxios } from '@/utils/kioskHelpers';
+import { pruneImageCache } from '@/utils/imageStore';
 
 import CustomizationModal from '@/components/kiosk/CustomizationModal';
 import SuccessOverlay from '@/components/kiosk/SuccessOverlay';
@@ -95,10 +96,12 @@ const KioskPage = ({ onNavigate }) => {
     return { subtotal, discount, afterDiscount, cgst, sgst, grandTotal };
   }, [getTotal, appliedCoupon]);
 
-  const filteredItems = activeCategory === 'all' 
-    ? menuItems 
-    : menuItems.filter(item => item.category === activeCategory);
-  
+  const isItemVisible = (item) => activeCategory === 'all' || item.category === activeCategory;
+
+  useEffect(() => {
+    pruneImageCache(menuItems.map(i => i.image).filter(Boolean).map(u => new URL(u, window.location.href).href));
+  }, [menuItems]);
+
   const itemsByCategory = useMemo(() => {
     const grouped = {};
     categories.forEach(cat => {
@@ -221,24 +224,18 @@ const KioskPage = ({ onNavigate }) => {
           {/* Scrollable Menu Grid */}
           <div className="flex-1 overflow-y-auto scrollbar-hide">
             <div className="px-4 pt-3 pb-2">
-              {activeCategory === 'all' ? (
-                <div className="grid grid-cols-5 gap-2">
-                  {categories.flatMap((category) => itemsByCategory[category.id] || []).map((item) => (
-                    <PortraitMenuCard key={item.id} item={item} cart={cart} onSelectItem={setSelectedItem} />
-                  ))}
-                </div>
-              ) : (
-                <>
-                  <h2 className="text-lg font-heading font-bold uppercase text-blue-dark mb-3">
-                    {categories.find(c => c.id === activeCategory)?.name || 'MENU'}
-                  </h2>
-                  <div className="grid grid-cols-5 gap-2">
-                    {filteredItems.map((item) => (
-                      <PortraitMenuCard key={item.id} item={item} cart={cart} onSelectItem={setSelectedItem} />
-                    ))}
-                  </div>
-                </>
+              {activeCategory !== 'all' && (
+                <h2 className="text-lg font-heading font-bold uppercase text-blue-dark mb-3">
+                  {categories.find(c => c.id === activeCategory)?.name || 'MENU'}
+                </h2>
               )}
+              <div className="grid grid-cols-5 gap-2">
+                {categories.flatMap((category) => itemsByCategory[category.id] || []).map((item) => (
+                  <div key={item.id} className={isItemVisible(item) ? 'contents' : 'hidden'}>
+                    <PortraitMenuCard item={item} cart={cart} onSelectItem={setSelectedItem} />
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -345,8 +342,10 @@ const KioskPage = ({ onNavigate }) => {
             </div>
             <div className="flex-1 overflow-y-auto p-6 scrollbar-hide">
               <div className="grid grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4">
-                {filteredItems.map((item) => (
-                  <LandscapeMenuCard key={item.id} item={item} cart={cart} onSelectItem={setSelectedItem} />
+                {menuItems.map((item) => (
+                  <div key={item.id} className={isItemVisible(item) ? 'contents' : 'hidden'}>
+                    <LandscapeMenuCard item={item} cart={cart} onSelectItem={setSelectedItem} />
+                  </div>
                 ))}
               </div>
             </div>

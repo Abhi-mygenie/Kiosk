@@ -1,15 +1,21 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Header
+from fastapi import FastAPI, APIRouter, HTTPException, Header, Request, BackgroundTasks
+from fastapi.responses import FileResponse, RedirectResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 # from motor.motor_asyncio import AsyncIOMotorClient  # MongoDB - commented out
 import os
+import io
+import asyncio
+import hashlib
 import logging
 from pathlib import Path
+from urllib.parse import quote, urlparse
 from pydantic import BaseModel, Field, ConfigDict
 from typing import List, Optional
 import uuid
 from datetime import datetime, timezone
 import httpx
+from PIL import Image, ImageOps
 
 
 ROOT_DIR = Path(__file__).parent
@@ -194,7 +200,134 @@ async def fetch_pos_menu(token: str, force_refresh: bool = False):
     return None
 
 
-def transform_pos_food_to_menu_item(food: dict) -> dict:
+# ---------------------------------------------------------------------------
+# Image optimisation: resize POS photos once to small WebP files and serve them
+# ---------------------------------------------------------------------------
+IMAGE_CACHE_DIR = ROOT_DIR / "image_cache"
+IMAGE_CACHE_DIR.mkdir(exist_ok=True)
+IMAGE_WIDTH = 800
+IMAGE_QUALITY = 80
+IMAGE_MAX_DOWNLOAD = 25 * 1024 * 1024
+IMAGE_ALLOWED_HOSTS = {"manage.mygenie.online", "preprod.mygenie.online"} | {
+    h.strip().lower() for h in os.environ.get("IMAGE_ALLOWED_HOSTS", "").split(",") if h.strip()
+}
+Image.MAX_IMAGE_PIXELS = 80_000_000
+_image_sem = asyncio.Semaphore(3)
+_image_locks: dict = {}
+warm_state = {"total": 0, "done": 0, "running": False}
+
+
+def is_allowed_image_url(url: str) -> bool:
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return False
+    return (
+        p.scheme == "https"
+        and (p.hostname or "").lower() in IMAGE_ALLOWED_HOSTS
+        and p.username is None
+        and p.port in (None, 443)
+    )
+
+
+def is_optimisable_image(url: Optional[str]) -> bool:
+    return bool(url) and is_allowed_image_url(url) and "food-default-image" not in url
+
+
+def image_cache_path(url: str) -> Path:
+    return IMAGE_CACHE_DIR / f"{hashlib.sha1(url.encode()).hexdigest()[:24]}.webp"
+
+
+def public_base(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+    return f"{proto}://{host}"
+
+
+def build_image_url(original: str, base: Optional[str]) -> str:
+    if base and is_optimisable_image(original):
+        return f"{base}/api/img?u={quote(original, safe='')}"
+    return original
+
+
+def _resize_to_webp(data: bytes, dest: Path):
+    with Image.open(io.BytesIO(data)) as im:
+        im = ImageOps.exif_transpose(im)
+        if im.width > IMAGE_WIDTH:
+            im = im.resize((IMAGE_WIDTH, max(1, round(im.height * IMAGE_WIDTH / im.width))), Image.LANCZOS)
+        has_alpha = "A" in im.mode or "transparency" in im.info
+        im = im.convert("RGBA" if has_alpha else "RGB")
+        tmp = dest.with_suffix(".tmp")
+        im.save(tmp, "WEBP", quality=IMAGE_QUALITY, method=4)
+    os.replace(tmp, dest)
+
+
+async def ensure_resized(url: str) -> Optional[Path]:
+    dest = image_cache_path(url)
+    if dest.exists():
+        return dest
+    lock = _image_locks.setdefault(dest.name, asyncio.Lock())
+    async with lock:
+        if dest.exists():
+            return dest
+        try:
+            async with _image_sem:
+                buf = bytearray()
+                async with httpx.AsyncClient(timeout=30.0) as client_http:
+                    async with client_http.stream("GET", url) as r:
+                        if r.status_code != 200:
+                            raise ValueError(f"status {r.status_code}")
+                        async for chunk in r.aiter_bytes():
+                            buf += chunk
+                            if len(buf) > IMAGE_MAX_DOWNLOAD:
+                                raise ValueError("image too large")
+                await asyncio.to_thread(_resize_to_webp, bytes(buf), dest)
+            return dest
+        except Exception as e:
+            logger.warning(f"Image resize failed for {url}: {e}")
+            return None
+        finally:
+            _image_locks.pop(dest.name, None)
+
+
+@api_router.get("/img")
+async def get_optimised_image(u: str):
+    """Serve a small WebP copy of an allow-listed POS image (resized once, then cached)"""
+    if not is_allowed_image_url(u):
+        raise HTTPException(status_code=400, detail="Image source not allowed")
+    path = await ensure_resized(u)
+    if path is None:
+        return RedirectResponse(u, status_code=307, headers={"Cache-Control": "no-store"})
+    return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+@api_router.get("/img/status")
+async def image_warmup_status():
+    return warm_state
+
+
+async def warm_images(token: str):
+    """Background job: pre-resize every menu image, in menu order"""
+    if warm_state["running"]:
+        return
+    foods = await fetch_pos_menu(token)
+    if not foods:
+        return
+    urls = list(dict.fromkeys(f.get("image") for f in foods if f.get("status", 1) == 1 and is_optimisable_image(f.get("image"))))
+    warm_state.update(total=len(urls), done=0, running=True)
+
+    async def one(u):
+        await ensure_resized(u)
+        warm_state["done"] += 1
+
+    try:
+        await asyncio.gather(*(one(u) for u in urls))
+    finally:
+        warm_state["running"] = False
+    logger.info(f"Image warm-up finished: {warm_state['done']}/{warm_state['total']}")
+
+
+def transform_pos_food_to_menu_item(food: dict, image_base: Optional[str] = None) -> dict:
     """Transform POS food item to our MenuItem format"""
     category = food.get("category", {})
     
@@ -320,7 +453,7 @@ def transform_pos_food_to_menu_item(food: dict) -> dict:
         "discount": round(discount, 2),
         "tax_percent": round(tax_percent, 2),
         "tax_amount": round(tax_amount, 2) if not is_complementary else 0,
-        "image": food.get("image", ""),
+        "image": build_image_url(food.get("image", ""), image_base),
         "category": str(category.get("id", "")),
         "category_name": category.get("name", ""),
         "available": food.get("status", 1) == 1,
@@ -363,7 +496,7 @@ async def get_categories(authorization: Optional[str] = Header(None)):
 
 
 @api_router.get("/menu/items")
-async def get_menu_items(category: Optional[str] = None, authorization: Optional[str] = Header(None)):
+async def get_menu_items(request: Request, category: Optional[str] = None, authorization: Optional[str] = Header(None)):
     """Get menu items from POS API - requires authentication"""
     token = get_token_from_header(authorization)
     
@@ -376,7 +509,8 @@ async def get_menu_items(category: Optional[str] = None, authorization: Optional
         raise HTTPException(status_code=503, detail="Unable to fetch menu from POS")
     
     # Transform POS foods to our format
-    items = [transform_pos_food_to_menu_item(food) for food in pos_foods if food.get("status", 1) == 1]
+    base = public_base(request)
+    items = [transform_pos_food_to_menu_item(food, base) for food in pos_foods if food.get("status", 1) == 1]
     
     if category:
         items = [item for item in items if item["category"] == category]
@@ -561,7 +695,7 @@ async def send_order_to_pos(order: Order, order_input: OrderCreate, token: str) 
             try:
                 result = response.json()
                 logger.info(f"POS Buffet Order Response JSON: {result}")
-            except:
+            except Exception:
                 result = {"raw_response": response.text[:500]}
                 logger.info(f"POS Buffet Order Response Text: {response.text[:500]}")
             
@@ -647,7 +781,7 @@ class LoginResponse(BaseModel):
     first_login: Optional[str] = None
 
 @api_router.post("/auth/login", response_model=LoginResponse)
-async def login(request: LoginRequest):
+async def login(request: LoginRequest, background_tasks: BackgroundTasks):
     """Proxy login request to POS API"""
     try:
         async with httpx.AsyncClient() as client_http:
@@ -660,6 +794,8 @@ async def login(request: LoginRequest):
             
             if response.status_code == 200:
                 data = response.json()
+                if data.get("token"):
+                    background_tasks.add_task(warm_images, data["token"])
                 return LoginResponse(
                     token=data.get("token", ""),
                     role_name=data.get("role_name"),

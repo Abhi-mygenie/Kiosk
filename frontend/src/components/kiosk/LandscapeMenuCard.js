@@ -2,6 +2,7 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import { Plus, Info, AlertTriangle, Flame, Scale } from 'lucide-react';
 import touchSound from '@/utils/touchSound';
+import MenuItemImage from '@/components/kiosk/MenuItemImage';
 
 const LandscapeMenuCard = ({ item, cart, onSelectItem }) => {
   const cartItem = cart.find(ci => ci.id === item.id);
@@ -24,7 +25,7 @@ const LandscapeMenuCard = ({ item, cart, onSelectItem }) => {
         </div>
       )}
       <div className={`h-28 overflow-hidden ${inCart ? 'opacity-80' : ''}`}>
-        <img src={item.image} alt={item.name} className="w-full h-full object-cover" />
+        <MenuItemImage src={item.image} alt={item.name} />
       </div>
       <div className="p-3">
         <h3 className="font-heading font-bold text-[16px] mb-1 truncate uppercase text-blue-dark">{item.name}</h3>

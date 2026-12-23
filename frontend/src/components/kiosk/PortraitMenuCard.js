@@ -2,6 +2,7 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import { Plus, Info, AlertTriangle, Flame, Scale } from 'lucide-react';
 import touchSound from '@/utils/touchSound';
+import MenuItemImage from '@/components/kiosk/MenuItemImage';
 
 const PortraitMenuCard = ({ item, cart, onSelectItem }) => {
   const cartItem = cart.find(ci => ci.id === item.id);
@@ -25,7 +26,7 @@ const PortraitMenuCard = ({ item, cart, onSelectItem }) => {
       )}
       
       <div className={`aspect-square overflow-hidden ${inCart ? 'opacity-80' : ''}`}>
-        <img src={item.image} alt={item.name} className="w-full h-full object-cover" />
+        <MenuItemImage src={item.image} alt={item.name} />
       </div>
       
       <div className="p-1.5">
